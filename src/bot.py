@@ -20,14 +20,15 @@ from telegram.ext import (
 )
 
 from src.anki_builder import BuildResult, build_apkg
+from src.ankiconnect_service import AnkiConnectService, SyncResult
 from src.config import Settings, load_settings
 from src.gemini_service import SUPPORTED_EXTENSIONS, GeminiFlashcardService
+from src.schemas import Flashcard
 
 logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     level=logging.INFO,
 )
-# Reduz verbosidade de logs HTTP
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
@@ -70,22 +71,56 @@ def get_session_deck_name(context: ContextTypes.DEFAULT_TYPE) -> str:
     return settings.default_deck_name
 
 
-def format_summary_caption(result: BuildResult) -> str:
-    if len(result.deck_counts) == 1:
-        only_deck = next(iter(result.deck_counts))
-        decks_block = f"📚 <b>Baralho:</b> <code>{html.escape(only_deck)}</code>"
-    else:
-        lines = ["📚 <b>Baralhos classificados:</b>"]
-        for name, count in sorted(result.deck_counts.items()):
-            lines.append(f"  • <code>{html.escape(name)}</code> ({count})")
-        decks_block = "\n".join(lines)
+def _format_decks_block(deck_counts: dict[str, int]) -> str:
+    if not deck_counts:
+        return "📚 <b>Baralho:</b> <i>nenhum card novo</i>"
+    if len(deck_counts) == 1:
+        only_deck = next(iter(deck_counts))
+        return f"📚 <b>Baralho:</b> <code>{html.escape(only_deck)}</code>"
+    lines = ["📚 <b>Baralhos classificados:</b>"]
+    for name, count in sorted(deck_counts.items()):
+        lines.append(f"  • <code>{html.escape(name)}</code> ({count})")
+    return "\n".join(lines)
 
+
+def format_summary_caption(result: BuildResult, fallback_warning: str | None = None) -> str:
+    decks_block = _format_decks_block(result.deck_counts)
+    warning_block = (
+        f"\n\n⚠️ <i>Sync automático indisponível ({html.escape(fallback_warning)}); "
+        "enviado como .apkg.</i>"
+        if fallback_warning
+        else ""
+    )
     return (
         f"✅ <b>Flashcards gerados com sucesso!</b>\n\n"
         f"{decks_block}\n"
         f"🃏 <b>Total:</b> {result.total_cards} cards\n"
         f"  • Básicos: {result.basic_count}\n"
         f"  • Cloze: {result.cloze_count}"
+        f"{warning_block}"
+    )
+
+
+def format_sync_summary(result: SyncResult) -> str:
+    decks_block = _format_decks_block(result.deck_counts)
+    dup_line = (
+        f"\n♻️ <b>Duplicados ignorados:</b> {result.duplicate_cards}"
+        if result.duplicate_cards
+        else ""
+    )
+    sync_line = (
+        "\n☁️ <b>Sincronizado com o AnkiWeb!</b> Basta abrir o AnkiDroid."
+        if result.synced_to_ankiweb
+        else "\n💾 <b>Adicionado ao Anki local</b> (auto-sync desativado)."
+    )
+    return (
+        f"✅ <b>Flashcards importados automaticamente!</b>\n\n"
+        f"{decks_block}\n"
+        f"🃏 <b>Adicionados:</b> {result.added_cards} cards\n"
+        f"  • Básicos: {result.basic_count}\n"
+        f"  • Cloze: {result.cloze_count}"
+        f"{dup_line}"
+        f"{sync_line}"
     )
 
 
@@ -101,16 +136,23 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
+    settings: Settings = context.bot_data["settings"]
     current_label = html.escape(format_deck_label(get_session_deck_name(context)))
+    sync_mode = (
+        "AnkiConnect + Sync automático"
+        if settings.anki_connect_url
+        else "Arquivo .apkg no Telegram"
+    )
     text = (
         "👋 <b>Anki Flashcards Bot — BACEN</b>\n\n"
-        "Envie um material de estudo para gerar um arquivo <code>.apkg</code> pronto para o Anki:\n"
+        "Envie um material de estudo para gerar flashcards prontos para o Anki:\n"
         "• Arquivos <code>.pdf</code>, <code>.md</code> ou <code>.txt</code>\n"
         "• Ou cole diretamente um texto longo no chat\n\n"
         "<b>Classificação de baralhos:</b>\n"
         "• Modo <code>/deck auto</code>: classifica cada card automaticamente nas disciplinas do edital do BACEN\n"
         "• Modo fixo: use <code>/deck Nome::Do::Baralho</code> ou a legenda do arquivo para sobrescrever\n\n"
-        f"📚 <b>Modo atual:</b> <code>{current_label}</code>"
+        f"📚 <b>Modo atual:</b> <code>{current_label}</code>\n"
+        f"🔄 <b>Entrega:</b> <code>{sync_mode}</code>"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -152,6 +194,7 @@ async def _send_apkg_result(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     result: BuildResult,
+    fallback_warning: str | None = None,
 ) -> None:
     assert update.message is not None
     assert update.effective_chat is not None
@@ -164,9 +207,44 @@ async def _send_apkg_result(
         await update.message.reply_document(
             document=apkg_file,
             filename=result.output_path.name,
-            caption=format_summary_caption(result),
+            caption=format_summary_caption(result, fallback_warning=fallback_warning),
             parse_mode=ParseMode.HTML,
         )
+
+
+async def _deliver_flashcards(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    cards: list[Flashcard],
+    deck_name: str,
+    tmp_dir: Path,
+) -> None:
+    assert update.message is not None
+    settings: Settings = context.bot_data["settings"]
+    anki_connect: AnkiConnectService | None = context.bot_data.get("anki_connect")
+
+    if anki_connect is not None:
+        try:
+            sync_result = await anki_connect.push_cards(cards=cards, deck_name=deck_name)
+            await update.message.reply_text(
+                format_sync_summary(sync_result),
+                parse_mode=ParseMode.HTML,
+            )
+            if settings.anki_send_apkg_backup:
+                build_result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
+                await _send_apkg_result(update, context, build_result)
+            return
+        except Exception as exc:
+            logger.warning(
+                "Falha no AnkiConnect (%s); fazendo fallback para envio de .apkg.",
+                exc,
+            )
+            build_result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
+            await _send_apkg_result(update, context, build_result, fallback_warning=str(exc))
+            return
+
+    build_result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
+    await _send_apkg_result(update, context, build_result)
 
 
 @restricted
@@ -219,8 +297,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await telegram_file.download_to_drive(custom_path=str(input_path))
 
             cards = await gemini_service.generate_from_file(input_path)
-            result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
-            await _send_apkg_result(update, context, result)
+            await _deliver_flashcards(update, context, cards, deck_name, tmp_dir)
 
         await status_msg.delete()
     except Exception as exc:
@@ -259,8 +336,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         with tempfile.TemporaryDirectory(prefix="anki_bot_") as tmp_dir_str:
             tmp_dir = Path(tmp_dir_str)
             cards = await gemini_service.generate_from_text(content)
-            result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
-            await _send_apkg_result(update, context, result)
+            await _deliver_flashcards(update, context, cards, deck_name, tmp_dir)
 
         await status_msg.delete()
     except Exception as exc:
@@ -281,6 +357,15 @@ def build_application(settings: Settings) -> Application:
         prompts_file=settings.prompts_file,
         syllabus_file=settings.syllabus_file,
     )
+    app.bot_data["anki_connect"] = (
+        AnkiConnectService(
+            url=settings.anki_connect_url,
+            api_key=settings.anki_connect_key,
+            auto_sync=settings.anki_auto_sync,
+        )
+        if settings.anki_connect_url
+        else None
+    )
 
     app.add_handler(CommandHandler(["start", "help"], start_command))
     app.add_handler(CommandHandler("deck", deck_command))
@@ -294,9 +379,10 @@ def build_application(settings: Settings) -> Application:
 def main() -> None:
     settings = load_settings()
     logger.info(
-        "Iniciando bot (modelo=%s, baralho padrão=%s)",
+        "Iniciando bot (modelo=%s, baralho padrão=%s, anki_connect=%s)",
         settings.gemini_model,
         settings.default_deck_name,
+        "ativo" if settings.anki_connect_url else "desativado",
     )
     app = build_application(settings)
     app.run_polling(drop_pending_updates=True)

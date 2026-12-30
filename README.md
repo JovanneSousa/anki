@@ -10,13 +10,15 @@ Bot de Telegram em Python que transforma materiais de estudo (`.pdf`, `.md`, `.t
 │   ├── criteria.md         # System Prompt editável com critérios de geração
 │   └── edital_bacen.md     # Edital de referência do BACEN para classificação automática
 ├── src/
-│   ├── anki_builder.py     # Empacotamento .apkg (IDs determinísticos + CSS claro/escuro)
-│   ├── bot.py              # Bot Telegram assíncrono (Long Polling + whitelist)
-│   ├── config.py           # Carregamento e validação das variáveis de ambiente
-│   ├── gemini_service.py   # Integração com google-genai (PDF/MD/TXT/texto)
-│   └── schemas.py          # Schemas Pydantic para Structured Outputs
+│   ├── anki_builder.py          # Empacotamento .apkg (IDs determinísticos + CSS claro/escuro)
+│   ├── ankiconnect_service.py   # Envio direto para AnkiConnect + sync automático AnkiWeb
+│   ├── bot.py                   # Bot Telegram assíncrono (Long Polling + whitelist)
+│   ├── config.py                # Carregamento e validação das variáveis de ambiente
+│   ├── gemini_service.py        # Integração com google-genai (PDF/MD/TXT/texto)
+│   └── schemas.py               # Schemas Pydantic para Structured Outputs
 ├── .env.example
 ├── Dockerfile
+├── docker-compose.yml           # Stack completo para Dokploy (Bot + Anki Desktop/AnkiConnect)
 └── requirements.txt
 ```
 
@@ -53,14 +55,20 @@ Bot de Telegram em Python que transforma materiais de estudo (`.pdf`, `.md`, `.t
 
 ## Deploy no Dokploy
 
-1. Suba este repositório para o GitHub/GitLab.
-2. No painel do **Dokploy**, crie um novo serviço do tipo **Application**.
-3. Conecte o repositório e selecione o método de build **Dockerfile** (caminho `./Dockerfile`).
-4. Em **Environment**, adicione as variáveis definidas no `.env.example`:
-   - `TELEGRAM_BOT_TOKEN`
-   - `TELEGRAM_ALLOWED_USER_ID`
-   - `GEMINI_API_KEY`
-   - `GEMINI_MODEL` (ex: `gemini-2.5-flash`)
-   - `DEFAULT_DECK_NAME` (`auto` para classificar automaticamente pelo edital do BACEN)
-5. Não é necessário expor nenhuma porta HTTP (o bot usa **Long Polling**).
-6. Clique em **Deploy** e acompanhe a inicialização na aba **Logs**.
+### Modo 1 — Somente Bot (gera `.apkg` no Telegram)
+1. No **Dokploy**, crie uma **Application** conectada a este repositório.
+2. Em **General → Build Type**, selecione **Dockerfile** (`Dockerfile`).
+3. Em **Environment**, configure `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USER_ID`, `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-2.5-flash` e `DEFAULT_DECK_NAME=auto`.
+4. Clique em **Deploy** (não é necessário expor porta HTTP).
+
+### Modo 2 — Stack Completo com Importação e Sync Automáticos (AnkiConnect + AnkiWeb)
+1. No **Dokploy**, crie um serviço do tipo **Compose** apontando para este repositório (`docker-compose.yml`).
+2. Em **Environment**, configure todas as variáveis do `.env.example` (incluindo `ANKI_CONNECT_URL=http://anki-desktop:8765`, `ANKI_WEB_USER` e `ANKI_WEB_PASSWORD`).
+3. Em **Domains**, adicione um domínio apontando para o serviço `anki-desktop` na porta **3000** (apenas para a configuração inicial) e faça **Deploy**.
+4. Acesse a Web UI do Anki no navegador (com `ANKI_WEB_USER` / `ANKI_WEB_PASSWORD`) e faça o setup **uma única vez**:
+   - Clique em **Sincronizar** e faça login na sua conta do **AnkiWeb**.
+   - Vá em **Ferramentas → Extensões (Add-ons) → Obter extensões** e instale o **AnkiConnect** (código `2055492159`).
+   - Selecione **AnkiConnect → Configuração** e altere `"webBindAddress": "0.0.0.0"`.
+   - Reinicie o container `anki-desktop` no Dokploy.
+5. *(Opcional)* Remova o domínio da porta 3000 após concluir o setup — o bot continuará conversando com `anki-desktop:8765` pela rede interna.
+6. Pronto! Ao enviar um PDF/texto no Telegram, o bot cria os cards, sincroniza com o **AnkiWeb** e eles aparecem automaticamente no **AnkiDroid** ao abrir o app. Se o AnkiConnect ficar offline, o bot faz fallback automático enviando o `.apkg`.

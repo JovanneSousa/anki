@@ -13,6 +13,8 @@ from src.schemas import Flashcard
 # IDs fixos de modelo garantem que novas importações no Anki não dupliquem tipos de nota.
 BASIC_MODEL_ID = 1607392319
 CLOZE_MODEL_ID = 1607392320
+BASIC_MODEL_NAME = "Gemini Bot Basic"
+CLOZE_MODEL_NAME = "Gemini Bot Cloze"
 
 CLOZE_PATTERN = re.compile(r"\{\{c\d+::.+?\}\}", re.DOTALL)
 
@@ -132,7 +134,7 @@ code {
 
 BASIC_MODEL = genanki.Model(
     BASIC_MODEL_ID,
-    "Gemini Bot Basic",
+    BASIC_MODEL_NAME,
     fields=[
         {"name": "Front"},
         {"name": "Back"},
@@ -149,7 +151,7 @@ BASIC_MODEL = genanki.Model(
 
 CLOZE_MODEL = genanki.Model(
     CLOZE_MODEL_ID,
-    "Gemini Bot Cloze",
+    CLOZE_MODEL_NAME,
     model_type=genanki.Model.CLOZE,
     fields=[
         {"name": "Text"},

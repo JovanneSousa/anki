@@ -1,0 +1,38 @@
+services:
+  anki-desktop:
+    image: pnorcross/anki-desktop:latest
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/Sao_Paulo
+      # Protege o acesso Web UI (porta 3000) com usuário e senha
+      - CUSTOM_USER=${ANKI_WEB_USER:-admin}
+      - PASSWORD=${ANKI_WEB_PASSWORD:-troque_esta_senha}
+    expose:
+      - "3000" # Web UI (configure domínio temporário ou protegido no Dokploy para o login único no AnkiWeb)
+      - "8765" # AnkiConnect (acessível apenas pela rede interna do Docker)
+    volumes:
+      - anki_data:/config
+
+  anki-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - anki-desktop
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ALLOWED_USER_ID=${TELEGRAM_ALLOWED_USER_ID}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - DEFAULT_DECK_NAME=${DEFAULT_DECK_NAME:-auto}
+      - ANKI_CONNECT_URL=${ANKI_CONNECT_URL:-http://anki-desktop:8765}
+      - ANKI_CONNECT_KEY=${ANKI_CONNECT_KEY:-}
+      - ANKI_AUTO_SYNC=${ANKI_AUTO_SYNC:-true}
+      - ANKI_SEND_APKG_BACKUP=${ANKI_SEND_APKG_BACKUP:-false}
+
+volumes:
+  anki_data:
