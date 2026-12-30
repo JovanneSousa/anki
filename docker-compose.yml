@@ -7,14 +7,21 @@ services:
       - PUID=1000
       - PGID=1000
       - TZ=America/Sao_Paulo
-      # Protege o acesso Web UI (porta 3000) com usuário e senha
+      # Protege o acesso Web UI (Guacamole na porta 3000) com usuário e senha
+      - GUAC_USER=${ANKI_WEB_USER:-admin}
+      - GUAC_PASS=${ANKI_WEB_PASSWORD:-troque_esta_senha}
       - CUSTOM_USER=${ANKI_WEB_USER:-admin}
       - PASSWORD=${ANKI_WEB_PASSWORD:-troque_esta_senha}
     expose:
-      - "3000" # Web UI (configure domínio no Dokploy apontando para anki-desktop:3000)
+      - "3000" # Web UI (Guacamole)
       - "8765" # AnkiConnect (acessível internamente pelo anki-bot)
     labels:
+      - "traefik.enable=true"
       - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.anki-desktop.rule=Host(`${ANKI_WEB_DOMAIN:-anki-desktop.jovanne.io}`)"
+      - "traefik.http.routers.anki-desktop.entrypoints=websecure"
+      - "traefik.http.routers.anki-desktop.tls.certresolver=letsencrypt"
+      - "traefik.http.services.anki-desktop.loadbalancer.server.port=3000"
     networks:
       - dokploy-network
     volumes:
