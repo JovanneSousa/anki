@@ -23,7 +23,7 @@ services:
     networks:
       - dokploy-network
     volumes:
-      - anki_data:/config
+      - anki_desktop_data:/config
 
   anki-bot:
     build:
@@ -46,7 +46,7 @@ services:
       - ANKI_SEND_APKG_BACKUP=${ANKI_SEND_APKG_BACKUP:-false}
 
 volumes:
-  anki_data:
+  anki_desktop_data:
 
 networks:
   dokploy-network:
