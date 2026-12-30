@@ -11,10 +11,11 @@ services:
       - CUSTOM_USER=${ANKI_WEB_USER:-admin}
       - PASSWORD=${ANKI_WEB_PASSWORD:-troque_esta_senha}
     expose:
-      - "3000" # Web UI (configure domínio temporário ou protegido no Dokploy para o login único no AnkiWeb)
-      - "8765" # AnkiConnect (acessível apenas pela rede interna do Docker)
+      - "3000" # Web UI (configure domínio no Dokploy apontando para anki-desktop:3000)
+      - "8765" # AnkiConnect (acessível internamente pelo anki-bot)
+    labels:
+      - "traefik.docker.network=dokploy-network"
     networks:
-      - default
       - dokploy-network
     volumes:
       - anki_data:/config
@@ -27,7 +28,7 @@ services:
     depends_on:
       - anki-desktop
     networks:
-      - default
+      - dokploy-network
     environment:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - TELEGRAM_ALLOWED_USER_ID=${TELEGRAM_ALLOWED_USER_ID}
