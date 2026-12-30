@@ -1,0 +1,272 @@
+from __future__ import annotations
+
+import html
+import logging
+import tempfile
+from functools import wraps
+from pathlib import Path
+from typing import Any, Callable, Coroutine
+
+from telegram import Update
+from telegram.constants import ChatAction, ParseMode
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from src.anki_builder import BuildResult, build_apkg
+from src.config import Settings, load_settings
+from src.gemini_service import SUPPORTED_EXTENSIONS, GeminiFlashcardService
+
+logging.basicConfig(
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    level=logging.INFO,
+)
+# Reduz verbosidade de logs HTTP da biblioteca httpx
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
+
+MAX_TELEGRAM_DOWNLOAD_BYTES = 20 * 1024 * 1024  # Limite padrão da Bot API (20 MB)
+MIN_TEXT_LENGTH = 20
+
+
+def restricted(
+    func: Callable[[Update, ContextTypes.DEFAULT_TYPE], Coroutine[Any, Any, None]],
+) -> Callable[[Update, ContextTypes.DEFAULT_TYPE], Coroutine[Any, Any, None]]:
+    """Permite execução apenas para o usuário autorizado em TELEGRAM_ALLOWED_USER_ID."""
+
+    @wraps(func)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        settings: Settings = context.bot_data["settings"]
+        user = update.effective_user
+        if user is None or user.id != settings.telegram_allowed_user_id:
+            return
+        await func(update, context)
+
+    return wrapper
+
+
+def get_session_deck_name(context: ContextTypes.DEFAULT_TYPE) -> str:
+    settings: Settings = context.bot_data["settings"]
+    deck_name = context.user_data.get("deck_name") if context.user_data is not None else None
+    if isinstance(deck_name, str) and deck_name.strip():
+        return deck_name.strip()
+    return settings.default_deck_name
+
+
+def format_summary_caption(result: BuildResult) -> str:
+    safe_deck = html.escape(result.deck_name)
+    return (
+        f"✅ <b>Flashcards gerados com sucesso!</b>\n\n"
+        f"📚 <b>Baralho:</b> <code>{safe_deck}</code>\n"
+        f"🃏 <b>Total:</b> {result.total_cards} cards\n"
+        f"  • Básicos: {result.basic_count}\n"
+        f"  • Cloze: {result.cloze_count}"
+    )
+
+
+@restricted
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    current_deck = html.escape(get_session_deck_name(context))
+    text = (
+        "👋 <b>Anki Flashcards Bot</b>\n\n"
+        "Envie um material de estudo para gerar um arquivo <code>.apkg</code> pronto para o Anki:\n"
+        "• Arquivos <code>.pdf</code>, <code>.md</code> ou <code>.txt</code>\n"
+        "• Ou cole diretamente um texto longo no chat\n\n"
+        "<b>Definir baralho:</b>\n"
+        "• Use a legenda do arquivo (ex: <code>Direito::Constitucional</code>)\n"
+        "• Ou defina o padrão da sessão com <code>/deck Nome::Do::Baralho</code>\n\n"
+        f"📚 <b>Baralho atual:</b> <code>{current_deck}</code>"
+    )
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML)
+
+
+@restricted
+async def deck_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+
+    if not context.args:
+        current_deck = html.escape(get_session_deck_name(context))
+        await update.message.reply_text(
+            f"📚 <b>Baralho atual da sessão:</b> <code>{current_deck}</code>\n\n"
+            "Para alterar, envie: <code>/deck Categoria::Subcategoria</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    new_deck = " ".join(context.args).strip()
+    if not new_deck:
+        await update.message.reply_text(
+            "⚠️ Informe um nome válido para o baralho. Ex: <code>/deck Estudos::Python</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if context.user_data is not None:
+        context.user_data["deck_name"] = new_deck
+
+    await update.message.reply_text(
+        f"✅ Baralho padrão da sessão atualizado para:\n<code>{html.escape(new_deck)}</code>",
+        parse_mode=ParseMode.HTML,
+    )
+
+
+async def _send_apkg_result(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    result: BuildResult,
+) -> None:
+    assert update.message is not None
+    assert update.effective_chat is not None
+
+    await context.bot.send_chat_action(
+        chat_id=update.effective_chat.id,
+        action=ChatAction.UPLOAD_DOCUMENT,
+    )
+    with result.output_path.open("rb") as apkg_file:
+        await update.message.reply_document(
+            document=apkg_file,
+            filename=result.output_path.name,
+            caption=format_summary_caption(result),
+            parse_mode=ParseMode.HTML,
+        )
+
+
+@restricted
+async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or message.document is None:
+        return
+
+    document = message.document
+    original_name = document.file_name or "documento"
+    suffix = Path(original_name).suffix.lower()
+
+    if suffix not in SUPPORTED_EXTENSIONS:
+        supported_list = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+        await message.reply_text(
+            f"⚠️ Formato <code>{html.escape(suffix or 'desconhecido')}</code> não suportado.\n"
+            f"Envie arquivos nos formatos: <code>{supported_list}</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if document.file_size and document.file_size > MAX_TELEGRAM_DOWNLOAD_BYTES:
+        await message.reply_text(
+            "⚠️ O arquivo excede o limite de 20 MB da API do Telegram. "
+            "Comprima o arquivo ou divida em partes menores."
+        )
+        return
+
+    deck_name = (
+        message.caption.strip()
+        if message.caption and message.caption.strip()
+        else get_session_deck_name(context)
+    )
+
+    status_msg = await message.reply_text(
+        f"⏳ Processando <code>{html.escape(original_name)}</code> para o baralho "
+        f"<code>{html.escape(deck_name)}</code>...",
+        parse_mode=ParseMode.HTML,
+    )
+
+    gemini_service: GeminiFlashcardService = context.bot_data["gemini_service"]
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="anki_bot_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            input_path = tmp_dir / f"input{suffix}"
+
+            telegram_file = await context.bot.get_file(document.file_id)
+            await telegram_file.download_to_drive(custom_path=str(input_path))
+
+            cards = await gemini_service.generate_from_file(input_path)
+            result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
+            await _send_apkg_result(update, context, result)
+
+        await status_msg.delete()
+    except Exception as exc:
+        logger.exception("Erro ao processar documento %s", original_name)
+        await status_msg.edit_text(
+            f"❌ Não foi possível gerar os flashcards:\n<code>{html.escape(str(exc))}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+@restricted
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or not message.text:
+        return
+
+    content = message.text.strip()
+    if len(content) < MIN_TEXT_LENGTH:
+        await message.reply_text(
+            "ℹ️ Envie um texto mais completo (pelo menos 20 caracteres), um arquivo "
+            "<code>.pdf</code> / <code>.md</code> / <code>.txt</code>, ou use <code>/help</code>.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    deck_name = get_session_deck_name(context)
+    status_msg = await message.reply_text(
+        f"⏳ Gerando flashcards para o baralho <code>{html.escape(deck_name)}</code>...",
+        parse_mode=ParseMode.HTML,
+    )
+
+    gemini_service: GeminiFlashcardService = context.bot_data["gemini_service"]
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="anki_bot_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            cards = await gemini_service.generate_from_text(content)
+            result = build_apkg(cards=cards, deck_name=deck_name, output_dir=tmp_dir)
+            await _send_apkg_result(update, context, result)
+
+        await status_msg.delete()
+    except Exception as exc:
+        logger.exception("Erro ao processar mensagem de texto")
+        await status_msg.edit_text(
+            f"❌ Não foi possível gerar os flashcards:\n<code>{html.escape(str(exc))}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+def build_application(settings: Settings) -> Application:
+    app = ApplicationBuilder().token(settings.telegram_bot_token).build()
+
+    app.bot_data["settings"] = settings
+    app.bot_data["gemini_service"] = GeminiFlashcardService(
+        api_key=settings.gemini_api_key,
+        model=settings.gemini_model,
+        prompts_file=settings.prompts_file,
+    )
+
+    app.add_handler(CommandHandler(["start", "help"], start_command))
+    app.add_handler(CommandHandler("deck", deck_command))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    return app
+
+
+def main() -> None:
+    settings = load_settings()
+    logger.info(
+        "Iniciando bot (modelo=%s, baralho padrão=%s)",
+        settings.gemini_model,
+        settings.default_deck_name,
+    )
+    app = build_application(settings)
+    app.run_polling(drop_pending_updates=True)
+
+
+if __name__ == "__main__":
+    main()
