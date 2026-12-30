@@ -17,17 +17,27 @@ SUPPORTED_EXTENSIONS = SUPPORTED_TEXT_EXTENSIONS | SUPPORTED_PDF_EXTENSIONS
 
 
 class GeminiFlashcardService:
-    def __init__(self, api_key: str, model: str, prompts_file: Path) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        model: str,
+        prompts_file: Path,
+        syllabus_file: Path | None = None,
+    ) -> None:
         self._client = genai.Client(api_key=api_key)
         self._model = model
         self._prompts_file = prompts_file
+        self._syllabus_file = syllabus_file
 
     def _load_system_prompt(self) -> str:
         if not self._prompts_file.exists():
             raise FileNotFoundError(
                 f"Arquivo de critérios de prompt não encontrado: {self._prompts_file}"
             )
-        return self._prompts_file.read_text(encoding="utf-8").strip()
+        parts = [self._prompts_file.read_text(encoding="utf-8").strip()]
+        if self._syllabus_file and self._syllabus_file.exists():
+            parts.append(self._syllabus_file.read_text(encoding="utf-8").strip())
+        return "\n\n---\n\n".join(parts)
 
     def _build_config(self) -> types.GenerateContentConfig:
         return types.GenerateContentConfig(

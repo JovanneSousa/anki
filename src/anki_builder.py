@@ -172,7 +172,7 @@ CLOZE_MODEL = genanki.Model(
 @dataclass(frozen=True)
 class BuildResult:
     output_path: Path
-    deck_name: str
+    deck_counts: dict[str, int]
     total_cards: int
     basic_count: int
     cloze_count: int
@@ -196,12 +196,20 @@ def sanitize_filename(deck_name: str) -> str:
     return cleaned or "flashcards"
 
 
-def build_apkg(cards: list[Flashcard], deck_name: str, output_dir: Path) -> BuildResult:
-    """Empacota uma lista de Flashcards em um arquivo .apkg pronto para o Anki."""
-    clean_deck_name = deck_name.strip() or "Estudos::Geral"
-    deck_id = generate_deck_id(clean_deck_name)
-    deck = genanki.Deck(deck_id, clean_deck_name)
+def build_apkg(
+    cards: list[Flashcard],
+    deck_name: str | None,
+    output_dir: Path,
+) -> BuildResult:
+    """Empacota Flashcards em um arquivo .apkg (suporta 1 ou vários baralhos)."""
+    override_deck = (
+        deck_name.strip()
+        if deck_name and deck_name.strip() and deck_name.strip().lower() != "auto"
+        else None
+    )
 
+    decks_by_name: dict[str, genanki.Deck] = {}
+    deck_counts: dict[str, int] = {}
     basic_count = 0
     cloze_count = 0
 
@@ -212,6 +220,15 @@ def build_apkg(cards: list[Flashcard], deck_name: str, output_dir: Path) -> Buil
             continue
 
         is_valid_cloze = card.card_type == "cloze" and bool(CLOZE_PATTERN.search(front))
+        if not is_valid_cloze and not back:
+            continue
+
+        target_deck_name = override_deck or card.deck_name
+        deck = decks_by_name.get(target_deck_name)
+        if deck is None:
+            deck = genanki.Deck(generate_deck_id(target_deck_name), target_deck_name)
+            decks_by_name[target_deck_name] = deck
+            deck_counts[target_deck_name] = 0
 
         if is_valid_cloze:
             note = genanki.Note(
@@ -221,7 +238,7 @@ def build_apkg(cards: list[Flashcard], deck_name: str, output_dir: Path) -> Buil
             )
             deck.add_note(note)
             cloze_count += 1
-        elif back:
+        else:
             # Se um card marcado como cloze vier sem {{c1::...}}, faz fallback seguro para básico.
             note = genanki.Note(
                 model=BASIC_MODEL,
@@ -231,17 +248,24 @@ def build_apkg(cards: list[Flashcard], deck_name: str, output_dir: Path) -> Buil
             deck.add_note(note)
             basic_count += 1
 
+        deck_counts[target_deck_name] += 1
+
     total_cards = basic_count + cloze_count
     if total_cards == 0:
         raise ValueError("Nenhum flashcard válido foi gerado a partir do conteúdo fornecido.")
 
-    filename = f"{sanitize_filename(clean_deck_name)}.apkg"
+    if len(decks_by_name) == 1:
+        only_deck_name = next(iter(decks_by_name))
+        filename = f"{sanitize_filename(only_deck_name)}.apkg"
+    else:
+        filename = "BACEN_Multidisciplinar.apkg"
+
     output_path = output_dir / filename
-    genanki.Package(deck).write_to_file(str(output_path))
+    genanki.Package(list(decks_by_name.values())).write_to_file(str(output_path))
 
     return BuildResult(
         output_path=output_path,
-        deck_name=clean_deck_name,
+        deck_counts=deck_counts,
         total_cards=total_cards,
         basic_count=basic_count,
         cloze_count=cloze_count,

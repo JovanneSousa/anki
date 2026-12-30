@@ -9,6 +9,7 @@ from typing import Any, Callable, Coroutine
 
 from telegram import Update
 from telegram.constants import ChatAction, ParseMode
+from telegram.error import NetworkError, TimedOut
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -26,12 +27,23 @@ logging.basicConfig(
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     level=logging.INFO,
 )
-# Reduz verbosidade de logs HTTP da biblioteca httpx
+# Reduz verbosidade de logs HTTP
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
 MAX_TELEGRAM_DOWNLOAD_BYTES = 20 * 1024 * 1024  # Limite padrão da Bot API (20 MB)
 MIN_TEXT_LENGTH = 20
+AUTO_DECK_MODE = "auto"
+
+
+def is_auto_deck(deck_name: str | None) -> bool:
+    return not deck_name or deck_name.strip().lower() == AUTO_DECK_MODE
+
+
+def format_deck_label(deck_name: str | None) -> str:
+    if is_auto_deck(deck_name):
+        return "Automático (Edital BACEN)"
+    return deck_name.strip()  # type: ignore[union-attr]
 
 
 def restricted(
@@ -59,30 +71,46 @@ def get_session_deck_name(context: ContextTypes.DEFAULT_TYPE) -> str:
 
 
 def format_summary_caption(result: BuildResult) -> str:
-    safe_deck = html.escape(result.deck_name)
+    if len(result.deck_counts) == 1:
+        only_deck = next(iter(result.deck_counts))
+        decks_block = f"📚 <b>Baralho:</b> <code>{html.escape(only_deck)}</code>"
+    else:
+        lines = ["📚 <b>Baralhos classificados:</b>"]
+        for name, count in sorted(result.deck_counts.items()):
+            lines.append(f"  • <code>{html.escape(name)}</code> ({count})")
+        decks_block = "\n".join(lines)
+
     return (
         f"✅ <b>Flashcards gerados com sucesso!</b>\n\n"
-        f"📚 <b>Baralho:</b> <code>{safe_deck}</code>\n"
+        f"{decks_block}\n"
         f"🃏 <b>Total:</b> {result.total_cards} cards\n"
         f"  • Básicos: {result.basic_count}\n"
         f"  • Cloze: {result.cloze_count}"
     )
 
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    err = context.error
+    if isinstance(err, (NetworkError, TimedOut)):
+        logger.warning("Erro transitório de rede com o Telegram (retry automático): %s", err)
+        return
+    logger.error("Erro inesperado no processamento do bot", exc_info=err)
+
+
 @restricted
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
-    current_deck = html.escape(get_session_deck_name(context))
+    current_label = html.escape(format_deck_label(get_session_deck_name(context)))
     text = (
-        "👋 <b>Anki Flashcards Bot</b>\n\n"
+        "👋 <b>Anki Flashcards Bot — BACEN</b>\n\n"
         "Envie um material de estudo para gerar um arquivo <code>.apkg</code> pronto para o Anki:\n"
         "• Arquivos <code>.pdf</code>, <code>.md</code> ou <code>.txt</code>\n"
         "• Ou cole diretamente um texto longo no chat\n\n"
-        "<b>Definir baralho:</b>\n"
-        "• Use a legenda do arquivo (ex: <code>Direito::Constitucional</code>)\n"
-        "• Ou defina o padrão da sessão com <code>/deck Nome::Do::Baralho</code>\n\n"
-        f"📚 <b>Baralho atual:</b> <code>{current_deck}</code>"
+        "<b>Classificação de baralhos:</b>\n"
+        "• Modo <code>/deck auto</code>: classifica cada card automaticamente nas disciplinas do edital do BACEN\n"
+        "• Modo fixo: use <code>/deck Nome::Do::Baralho</code> ou a legenda do arquivo para sobrescrever\n\n"
+        f"📚 <b>Modo atual:</b> <code>{current_label}</code>"
     )
     await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
@@ -93,10 +121,11 @@ async def deck_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     if not context.args:
-        current_deck = html.escape(get_session_deck_name(context))
+        current_label = html.escape(format_deck_label(get_session_deck_name(context)))
         await update.message.reply_text(
-            f"📚 <b>Baralho atual da sessão:</b> <code>{current_deck}</code>\n\n"
-            "Para alterar, envie: <code>/deck Categoria::Subcategoria</code>",
+            f"📚 <b>Baralho atual da sessão:</b> <code>{current_label}</code>\n\n"
+            "• Para classificação automática pelo edital: <code>/deck auto</code>\n"
+            "• Para fixar um baralho manual: <code>/deck Categoria::Subcategoria</code>",
             parse_mode=ParseMode.HTML,
         )
         return
@@ -104,16 +133,17 @@ async def deck_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     new_deck = " ".join(context.args).strip()
     if not new_deck:
         await update.message.reply_text(
-            "⚠️ Informe um nome válido para o baralho. Ex: <code>/deck Estudos::Python</code>",
+            "⚠️ Informe um nome válido ou <code>/deck auto</code>.",
             parse_mode=ParseMode.HTML,
         )
         return
 
     if context.user_data is not None:
-        context.user_data["deck_name"] = new_deck
+        context.user_data["deck_name"] = AUTO_DECK_MODE if is_auto_deck(new_deck) else new_deck
 
+    label = html.escape(format_deck_label(new_deck))
     await update.message.reply_text(
-        f"✅ Baralho padrão da sessão atualizado para:\n<code>{html.escape(new_deck)}</code>",
+        f"✅ Modo de baralho da sessão atualizado para:\n<code>{label}</code>",
         parse_mode=ParseMode.HTML,
     )
 
@@ -170,10 +200,11 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if message.caption and message.caption.strip()
         else get_session_deck_name(context)
     )
+    deck_label = html.escape(format_deck_label(deck_name))
 
     status_msg = await message.reply_text(
-        f"⏳ Processando <code>{html.escape(original_name)}</code> para o baralho "
-        f"<code>{html.escape(deck_name)}</code>...",
+        f"⏳ Processando <code>{html.escape(original_name)}</code> "
+        f"(baralho: <code>{deck_label}</code>)...",
         parse_mode=ParseMode.HTML,
     )
 
@@ -216,8 +247,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     deck_name = get_session_deck_name(context)
+    deck_label = html.escape(format_deck_label(deck_name))
     status_msg = await message.reply_text(
-        f"⏳ Gerando flashcards para o baralho <code>{html.escape(deck_name)}</code>...",
+        f"⏳ Gerando flashcards (baralho: <code>{deck_label}</code>)...",
         parse_mode=ParseMode.HTML,
     )
 
@@ -247,12 +279,14 @@ def build_application(settings: Settings) -> Application:
         api_key=settings.gemini_api_key,
         model=settings.gemini_model,
         prompts_file=settings.prompts_file,
+        syllabus_file=settings.syllabus_file,
     )
 
     app.add_handler(CommandHandler(["start", "help"], start_command))
     app.add_handler(CommandHandler("deck", deck_command))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_error_handler(error_handler)
 
     return app
 

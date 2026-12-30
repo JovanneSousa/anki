@@ -6,6 +6,21 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+BacenDeckName = Literal[
+    "BACEN::Português",
+    "BACEN::Inglês",
+    "BACEN::RLM",
+    "BACEN::Legislação_e_Etica",
+    "BACEN::Fundamentos_Arquitetura_Modelagem_e_Bancos_de_Dados",
+    "BACEN::Programação_e_Engenharia_de_Software_Aplicada_a_Dados",
+    "BACEN::Engenharia_Integração_e_Processamento_de_Dados",
+    "BACEN::Probabilidade_Estatística_Econometria_e_Inferência",
+    "BACEN::Análise_Inteligência_de_Negócios_e_Visualização_de_Dados",
+    "BACEN::Aprendizado_de_Máquina_Ciência_de_Dados_e_Inteligência_Artificial",
+    "BACEN::Qualidade_Governança_Privacidade_Segurança_Ética_e_IA_Responsável",
+    "BACEN::Inteligência_de_Decisão_Setor_Público_e_Contexto_Institucional",
+]
+
 
 def sanitize_tag(tag: str) -> str:
     """Normaliza tags para o formato aceito pelo Anki (sem espaços, minúsculas)."""
@@ -17,6 +32,11 @@ def sanitize_tag(tag: str) -> str:
 
 
 class Flashcard(BaseModel):
+    deck_name: BacenDeckName = Field(
+        description=(
+            "Baralho exato do edital do BACEN correspondente ao assunto deste card."
+        )
+    )
     card_type: Literal["basic", "cloze"] = Field(
         description=(
             "Tipo do flashcard: 'basic' para pergunta e resposta direta, "

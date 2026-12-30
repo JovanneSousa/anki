@@ -7,7 +7,8 @@ Bot de Telegram em Python que transforma materiais de estudo (`.pdf`, `.md`, `.t
 ```text
 .
 ├── prompts/
-│   └── criteria.md         # System Prompt editável com critérios de geração
+│   ├── criteria.md         # System Prompt editável com critérios de geração
+│   └── edital_bacen.md     # Edital de referência do BACEN para classificação automática
 ├── src/
 │   ├── anki_builder.py     # Empacotamento .apkg (IDs determinísticos + CSS claro/escuro)
 │   ├── bot.py              # Bot Telegram assíncrono (Long Polling + whitelist)
@@ -21,12 +22,13 @@ Bot de Telegram em Python que transforma materiais de estudo (`.pdf`, `.md`, `.t
 
 ## Como Usar no Telegram
 
-- `/start` ou `/help`: exibe instruções e o baralho atual.
-- `/deck Categoria::Subcategoria`: define o baralho padrão da sessão (suporta sub-baralhos com `::`).
-- **Enviar arquivo (`.pdf`, `.md`, `.txt`)**: gera o `.apkg`. Se você adicionar uma legenda ao arquivo, ela será usada como nome do baralho para aquele envio.
-- **Enviar texto longo**: gera o `.apkg` usando o baralho padrão da sessão.
+- `/start` ou `/help`: exibe instruções e o modo/baralho atual.
+- `/deck auto`: ativa a **classificação automática** de cada card nas 12 disciplinas do edital do BACEN (padrão).
+- `/deck Categoria::Subcategoria`: fixa um baralho manual na sessão (suporta sub-baralhos com `::`).
+- **Enviar arquivo (`.pdf`, `.md`, `.txt`)**: gera o `.apkg`. Sem legenda, classifica automaticamente pelo edital (inclusive materiais multidisciplinares no mesmo `.apkg`); com legenda, sobrescreve o baralho para aquele envio.
+- **Enviar texto longo**: gera o `.apkg` usando o modo atual da sessão.
 
-> Edições em `prompts/criteria.md` são lidas a cada requisição, facilitando o ajuste fino dos critérios dos flashcards.
+> Edições em `prompts/criteria.md` e `prompts/edital_bacen.md` são lidas a cada requisição.
 
 ## Rodar Localmente
 
@@ -59,6 +61,6 @@ Bot de Telegram em Python que transforma materiais de estudo (`.pdf`, `.md`, `.t
    - `TELEGRAM_ALLOWED_USER_ID`
    - `GEMINI_API_KEY`
    - `GEMINI_MODEL` (ex: `gemini-2.5-flash`)
-   - `DEFAULT_DECK_NAME` (ex: `Estudos::Geral`)
+   - `DEFAULT_DECK_NAME` (`auto` para classificar automaticamente pelo edital do BACEN)
 5. Não é necessário expor nenhuma porta HTTP (o bot usa **Long Polling**).
 6. Clique em **Deploy** e acompanhe a inicialização na aba **Logs**.

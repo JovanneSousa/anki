@@ -33,6 +33,10 @@ Sua tarefa é analisar o material de estudo fornecido e extrair flashcards preci
    - Gere de **2 a 4 tags** relevantes por card.
    - Todas em minúsculas, sem acentos, sem espaços (use underscore `_` para separar palavras). Exemplo: `["redes", "tcp_ip", "camada_transporte"]`.
 
-6. **Idioma e Fidelidade**
+6. **Classificação Automática pelo Edital (Campo `deck_name`)**
+   - Classifique **cada card** no baralho correspondente do edital de referência anexado ao prompt (`deck_name`).
+   - Se o material abordar um único tema, todos os cards devem receber o mesmo `deck_name`. Se o material for misto (ex.: simulado ou revisão multidisciplinar), classifique cada card individualmente na disciplina mais específica do edital.
+
+7. **Idioma e Fidelidade**
    - Gere os flashcards no **mesmo idioma** do material fornecido (padrão: português, se o material estiver em português).
    - Seja estritamente fiel ao conteúdo fornecido; não invente fatos que não estejam sustentados pelo material ou por conhecimento consolidado diretamente relacionado.
