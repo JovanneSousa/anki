@@ -1,19 +1,17 @@
 services:
   anki-desktop:
-    image: pnorcross/anki-desktop:latest
+    image: chrislongros/anki-desktop:latest
     restart: unless-stopped
     shm_size: "1gb"
     environment:
       - PUID=1000
       - PGID=1000
       - TZ=America/Sao_Paulo
-      # Protege o acesso Web UI (Guacamole na porta 3000) com usuário e senha
-      - GUAC_USER=${ANKI_WEB_USER:-admin}
-      - GUAC_PASS=${ANKI_WEB_PASSWORD:-troque_esta_senha}
+      # Protege o acesso Web UI (KasmVNC na porta 3000) com usuário e senha
       - CUSTOM_USER=${ANKI_WEB_USER:-admin}
       - PASSWORD=${ANKI_WEB_PASSWORD:-troque_esta_senha}
     expose:
-      - "3000" # Web UI (Guacamole)
+      - "3000" # Web UI (KasmVNC)
       - "8765" # AnkiConnect (acessível internamente pelo anki-bot)
     labels:
       - "traefik.enable=true"
