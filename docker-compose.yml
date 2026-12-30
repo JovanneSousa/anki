@@ -13,6 +13,8 @@ services:
     expose:
       - "3000" # Web UI (KasmVNC)
       - "8765" # AnkiConnect (acessível internamente pelo anki-bot)
+    healthcheck:
+      disable: true
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=dokploy-network"
