@@ -13,6 +13,9 @@ services:
     expose:
       - "3000" # Web UI (configure domínio temporário ou protegido no Dokploy para o login único no AnkiWeb)
       - "8765" # AnkiConnect (acessível apenas pela rede interna do Docker)
+    networks:
+      - default
+      - dokploy-network
     volumes:
       - anki_data:/config
 
@@ -23,6 +26,8 @@ services:
     restart: unless-stopped
     depends_on:
       - anki-desktop
+    networks:
+      - default
     environment:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - TELEGRAM_ALLOWED_USER_ID=${TELEGRAM_ALLOWED_USER_ID}
@@ -36,3 +41,7 @@ services:
 
 volumes:
   anki_data:
+
+networks:
+  dokploy-network:
+    external: true
